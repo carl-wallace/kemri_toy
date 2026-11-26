@@ -31,10 +31,13 @@ use pqckeys::pqc_oids::{
     OQ_FALCON_512, OQ_FALCON_1024, OQ_FALCON_PADDED_512, OQ_FALCON_PADDED_1024,
 };
 
+use crate::asn1::EcPrivateKey;
 use crate::error::{Error, Result};
 use crate::misc::gen_certs::buffer_to_hex;
 use crate::misc::utils::extract_private_key;
 use crate::pqc::signer::FnDsaRng;
+use const_oid::ObjectIdentifier;
+use const_oid::db::rfc5912::{SECP_256_R_1, SECP_384_R_1, SECP_521_R_1};
 
 macro_rules! check_ml_kem_key {
     ($ct_ty:ty, $oak:expr, $spki:expr, $filename:expr) => {{
@@ -208,10 +211,8 @@ fn shake256_hash(msg: &[u8]) -> Vec<u8> {
     output
 }
 
-/// ML-DSA expanded signing key sizes (FIPS 204)
-const MLDSA44_SK_SIZE: usize = 2560;
-const MLDSA65_SK_SIZE: usize = 4032;
-const MLDSA87_SK_SIZE: usize = 4896;
+/// Size of the ML-DSA seed that RFC 10073 section 4.2 puts at the start of a composite private key
+const MLDSA_SEED_SIZE: usize = 32;
 
 /// ML-DSA verifying key sizes
 const MLDSA44_VK_SIZE: usize = 1312;
@@ -235,10 +236,9 @@ macro_rules! check_composite_mldsa {
         let mldsa_sk_bytes = &$sk_bytes[..$sk_size];
         let mldsa_vk_bytes = &$pk_bytes[..$vk_size];
 
-        let sk_expanded = ml_dsa::ExpandedSigningKeyBytes::<$dsa>::try_from(mldsa_sk_bytes)
-            .map_err(|e| Error::MlDsa(format!("{e:?}")))?;
-        #[allow(deprecated)]
-        let sk = ml_dsa::ExpandedSigningKey::<$dsa>::from_expanded(&sk_expanded);
+        let seed =
+            ml_dsa::B32::try_from(mldsa_sk_bytes).map_err(|e| Error::MlDsa(format!("{e:?}")))?;
+        let sk = ml_dsa::SigningKey::<$dsa>::from_seed(&seed);
         let sig = sk.sign("abc".as_bytes());
 
         let vk_encoded = ml_dsa::EncodedVerifyingKey::<$dsa>::try_from(mldsa_vk_bytes)
@@ -288,6 +288,29 @@ fn check_composite_rsa(rsa_sk_bytes: &[u8], rsa_pk_bytes: &[u8], filename: &str)
     }
 }
 
+/// Parse the traditional component of a composite ML-DSA private key. RFC 10073 section 4 requires
+/// an RFC 5915 ECPrivateKey with the named curve and without the publicKey field.
+fn parse_composite_ec_private_key(
+    ecdsa_sk_bytes: &[u8],
+    curve: ObjectIdentifier,
+    filename: &str,
+) -> Result<EcPrivateKey> {
+    let ec_sk = EcPrivateKey::from_der(ecdsa_sk_bytes)
+        .map_err(|e| Error::Misc(format!("Failed to parse ECPrivateKey in {filename}: {e:?}")))?;
+    if ec_sk.parameters != curve {
+        return Err(Error::Misc(format!(
+            "ECPrivateKey in {filename} names curve {}, expected {curve}",
+            ec_sk.parameters
+        )));
+    }
+    if ec_sk.public_key.is_some() {
+        return Err(Error::Misc(format!(
+            "ECPrivateKey in {filename} has a publicKey field, which RFC 10073 omits"
+        )));
+    }
+    Ok(ec_sk)
+}
+
 /// Check the ECDSA component of a composite key pair
 fn check_composite_ecdsa_p256(
     ecdsa_sk_bytes: &[u8],
@@ -296,9 +319,10 @@ fn check_composite_ecdsa_p256(
 ) -> Result<bool> {
     use p256::ecdsa::{SigningKey, VerifyingKey};
 
-    let sk = SigningKey::from_slice(ecdsa_sk_bytes)
+    let ec_sk = parse_composite_ec_private_key(ecdsa_sk_bytes, SECP_256_R_1, filename)?;
+    let sk = SigningKey::from_slice(ec_sk.private_key.as_bytes())
         .map_err(|e| Error::Misc(format!("Failed to parse P256 private key: {e:?}")))?;
-    let vk_from_sk = sk.verifying_key().to_sec1_point(true);
+    let vk_from_sk = sk.verifying_key().to_sec1_point(false);
     if vk_from_sk.as_bytes() != ecdsa_pk_bytes {
         error!(
             "ECDSA P256 component consistency check failed for {}",
@@ -325,9 +349,10 @@ fn check_composite_ecdsa_p384(
 ) -> Result<bool> {
     use p384::ecdsa::{SigningKey, VerifyingKey};
 
-    let sk = SigningKey::from_slice(ecdsa_sk_bytes)
+    let ec_sk = parse_composite_ec_private_key(ecdsa_sk_bytes, SECP_384_R_1, filename)?;
+    let sk = SigningKey::from_slice(ec_sk.private_key.as_bytes())
         .map_err(|e| Error::Misc(format!("Failed to parse P384 private key: {e:?}")))?;
-    let vk_from_sk = sk.verifying_key().to_sec1_point(true);
+    let vk_from_sk = sk.verifying_key().to_sec1_point(false);
     if vk_from_sk.as_bytes() != ecdsa_pk_bytes {
         error!(
             "ECDSA P384 component consistency check failed for {}",
@@ -354,9 +379,10 @@ fn check_composite_ecdsa_p521(
 ) -> Result<bool> {
     use p521::ecdsa::{SigningKey, VerifyingKey};
 
-    let sk = SigningKey::from_slice(ecdsa_sk_bytes)
+    let ec_sk = parse_composite_ec_private_key(ecdsa_sk_bytes, SECP_521_R_1, filename)?;
+    let sk = SigningKey::from_slice(ec_sk.private_key.as_bytes())
         .map_err(|e| Error::Misc(format!("Failed to parse P521 private key: {e:?}")))?;
-    let vk_from_sk = sk.verifying_key().to_sec1_point(true);
+    let vk_from_sk = sk.verifying_key().to_sec1_point(false);
     if vk_from_sk.as_bytes() != ecdsa_pk_bytes {
         error!(
             "ECDSA P521 component consistency check failed for {}",
@@ -583,14 +609,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa44,
-            MLDSA44_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA44_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_rsa(
-            &sk_bytes[MLDSA44_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA44_VK_SIZE..],
             filename,
         )? {
@@ -603,14 +629,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa44,
-            MLDSA44_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA44_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_ecdsa_p256(
-            &sk_bytes[MLDSA44_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA44_VK_SIZE..],
             filename,
         )? {
@@ -623,14 +649,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa65,
-            MLDSA65_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA65_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_rsa(
-            &sk_bytes[MLDSA65_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA65_VK_SIZE..],
             filename,
         )? {
@@ -645,14 +671,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa65,
-            MLDSA65_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA65_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_rsa(
-            &sk_bytes[MLDSA65_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA65_VK_SIZE..],
             filename,
         )? {
@@ -665,14 +691,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa65,
-            MLDSA65_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA65_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_ecdsa_p256(
-            &sk_bytes[MLDSA65_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA65_VK_SIZE..],
             filename,
         )? {
@@ -685,14 +711,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa65,
-            MLDSA65_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA65_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_ecdsa_p384(
-            &sk_bytes[MLDSA65_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA65_VK_SIZE..],
             filename,
         )? {
@@ -705,14 +731,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa87,
-            MLDSA87_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA87_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_ecdsa_p384(
-            &sk_bytes[MLDSA87_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA87_VK_SIZE..],
             filename,
         )? {
@@ -725,14 +751,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa87,
-            MLDSA87_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA87_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_rsa(
-            &sk_bytes[MLDSA87_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA87_VK_SIZE..],
             filename,
         )? {
@@ -745,14 +771,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa87,
-            MLDSA87_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA87_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_rsa(
-            &sk_bytes[MLDSA87_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA87_VK_SIZE..],
             filename,
         )? {
@@ -765,14 +791,14 @@ pub(crate) fn check_private_key(
         let pk_bytes = spki.subject_public_key.raw_bytes();
         check_composite_mldsa!(
             MlDsa87,
-            MLDSA87_SK_SIZE,
+            MLDSA_SEED_SIZE,
             MLDSA87_VK_SIZE,
             sk_bytes,
             pk_bytes,
             filename
         );
         if !check_composite_ecdsa_p521(
-            &sk_bytes[MLDSA87_SK_SIZE..],
+            &sk_bytes[MLDSA_SEED_SIZE..],
             &pk_bytes[MLDSA87_VK_SIZE..],
             filename,
         )? {

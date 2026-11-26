@@ -11,6 +11,7 @@ use spki::{
 };
 
 use crate::asn1::utils::get_domain;
+use crate::asn1::{EcPrivateKey, EcPrivateKeyVersion};
 use crate::pqc::key_pair::PqcKeyPair;
 use crate::pqc::signature::PqcSignature;
 use crate::pqc::verifying_key::PqcVerifyingKey;
@@ -29,7 +30,7 @@ use const_oid::db::fips205::{
     ID_SLH_DSA_SHA_2_256_F, ID_SLH_DSA_SHA_2_256_S, ID_SLH_DSA_SHAKE_128_F, ID_SLH_DSA_SHAKE_128_S,
     ID_SLH_DSA_SHAKE_192_F, ID_SLH_DSA_SHAKE_192_S, ID_SLH_DSA_SHAKE_256_F, ID_SLH_DSA_SHAKE_256_S,
 };
-use const_oid::db::rfc5912::{ID_SHA_256, ID_SHA_512};
+use const_oid::db::rfc5912::{ID_SHA_256, ID_SHA_512, SECP_256_R_1, SECP_384_R_1, SECP_521_R_1};
 use fn_dsa::{
     DOMAIN_NONE, HASH_ID_ORIGINAL_FALCON, SigningKey, SigningKeyStandard, signature_size,
 };
@@ -123,6 +124,20 @@ fn hash_message(composite_oid: ObjectIdentifier, message: &[u8]) -> crate::error
         Ok(Sha512::digest(message).as_slice().to_vec())
     }
 }
+/// Encode an ECDSA private key as RFC 5915 ECPrivateKey with the named curve and no publicKey,
+/// as RFC 10073 section 4 requires for the traditional component of a composite private key.
+#[allow(clippy::unwrap_used)] // encoding a fixed-shape structure from a valid scalar cannot fail
+fn ec_private_key_der(scalar: &[u8], curve: ObjectIdentifier) -> Vec<u8> {
+    EcPrivateKey {
+        version: EcPrivateKeyVersion::V1,
+        private_key: der::asn1::OctetString::new(scalar).unwrap(),
+        parameters: curve,
+        public_key: None,
+    }
+    .to_der()
+    .unwrap()
+}
+
 pub struct PqcSigner {
     pub seed: Vec<u8>,
     pub keypair: PqcKeyPair,
@@ -151,10 +166,11 @@ impl PqcSigner {
         self.oid
     }
 
-    /// Returns the key algorithm OID derived from the keypair variant.
-    /// Use this for SPKI encoding where the key algorithm (not the signature algorithm) is needed.
+    /// Returns the OID for the SubjectPublicKeyInfo. This is the signer's OID, because RFC 9881
+    /// and RFC 9909 use the same OID for the key and its signatures: a key bound to a
+    /// HashSLH-DSA (or HashML-DSA) OID carries that OID, not the pure one.
     pub(crate) fn spki_oid(&self) -> ObjectIdentifier {
-        Self::derive_oid(&self.keypair)
+        self.oid
     }
 
     fn derive_oid(keypair: &PqcKeyPair) -> ObjectIdentifier {
@@ -252,7 +268,7 @@ impl PqcSigner {
             }
             PqcKeyPair::Mldsa44EcdsaP256Sha256(sk) => {
                 let mut mldsa = sk.0.verifying_key().encode().as_bytes().to_vec();
-                let ecdsa = sk.1.verifying_key().to_sec1_point(true);
+                let ecdsa = sk.1.verifying_key().to_sec1_point(false);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -288,7 +304,7 @@ impl PqcSigner {
             }
             PqcKeyPair::Mldsa65EcdsaP256Sha512(sk) => {
                 let mut mldsa = sk.0.verifying_key().encode().as_bytes().to_vec();
-                let ecdsa = sk.1.verifying_key().to_sec1_point(true);
+                let ecdsa = sk.1.verifying_key().to_sec1_point(false);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -297,7 +313,7 @@ impl PqcSigner {
             }
             PqcKeyPair::Mldsa65EcdsaP384Sha512(sk) => {
                 let mut mldsa = sk.0.verifying_key().encode().as_bytes().to_vec();
-                let ecdsa = sk.1.verifying_key().to_sec1_point(true);
+                let ecdsa = sk.1.verifying_key().to_sec1_point(false);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -315,7 +331,7 @@ impl PqcSigner {
             }
             PqcKeyPair::Mldsa87EcdsaP384Sha512(sk) => {
                 let mut mldsa = sk.0.verifying_key().encode().as_bytes().to_vec();
-                let ecdsa = sk.1.verifying_key().to_sec1_point(true);
+                let ecdsa = sk.1.verifying_key().to_sec1_point(false);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -345,7 +361,7 @@ impl PqcSigner {
             }
             PqcKeyPair::Mldsa87EcdsaP521Sha512(sk) => {
                 let mut mldsa = sk.0.verifying_key().encode().as_bytes().to_vec();
-                let ecdsa = sk.1.verifying_key().to_sec1_point(true);
+                let ecdsa = sk.1.verifying_key().to_sec1_point(false);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -384,7 +400,7 @@ impl PqcSigner {
             PqcKeyPair::Shake256f(sk) => sk.to_vec(),
             PqcKeyPair::Shake256s(sk) => sk.to_vec(),
             PqcKeyPair::Mldsa44Rsa2048PssSha256(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -392,7 +408,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa44Rsa2048Pkcs15Sha256(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -400,7 +416,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa44Ed25519Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let ecdsa = sk.1.to_bytes().to_vec();
 
                 let mut retval = vec![];
@@ -409,8 +425,8 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa44EcdsaP256Sha256(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
-                let ecdsa = sk.1.to_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
+                let ecdsa = ec_private_key_der(&sk.1.to_bytes(), SECP_256_R_1);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -418,7 +434,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65Rsa3072PssSha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -426,7 +442,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65Rsa4096PssSha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -434,7 +450,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65Rsa4096Pkcs15Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -442,8 +458,8 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65EcdsaP256Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
-                let ecdsa = sk.1.to_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
+                let ecdsa = ec_private_key_der(&sk.1.to_bytes(), SECP_256_R_1);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -451,8 +467,8 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65EcdsaP384Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
-                let ecdsa = sk.1.to_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
+                let ecdsa = ec_private_key_der(&sk.1.to_bytes(), SECP_384_R_1);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -460,7 +476,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa65Ed25519Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let ecdsa = sk.1.to_bytes().to_vec();
 
                 let mut retval = vec![];
@@ -469,8 +485,8 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa87EcdsaP384Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
-                let ecdsa = sk.1.to_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
+                let ecdsa = ec_private_key_der(&sk.1.to_bytes(), SECP_384_R_1);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -481,7 +497,7 @@ impl PqcSigner {
                 todo!("support serializing Mldsa87Ed448Shake256 private key")
             }
             PqcKeyPair::Mldsa87Rsa3072PssSha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -489,7 +505,7 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa87Rsa4096PssSha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
                 let rsa = sk.1.to_pkcs1_der().unwrap();
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
@@ -497,8 +513,8 @@ impl PqcSigner {
                 retval
             }
             PqcKeyPair::Mldsa87EcdsaP521Sha512(sk) => {
-                let mut mldsa = sk.0.to_expanded().as_bytes().to_vec();
-                let ecdsa = sk.1.to_bytes().to_vec();
+                let mut mldsa = self.seed.clone();
+                let ecdsa = ec_private_key_der(&sk.1.to_bytes(), SECP_521_R_1);
 
                 let mut retval = vec![];
                 retval.append(&mut mldsa);
