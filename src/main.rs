@@ -280,9 +280,25 @@ async fn main() -> Result<()> {
         let _ = ta_file.write_all(&ta_cert.to_der()?);
 
         if !signer.seed.is_empty() {
-            let mut ta_file = File::create(
-                output_folder.join(format!("{}_expandedkey_priv.der", args.sig.filename())),
-            )?;
+            // Pure and pre-hash ML-DSA private keys are a CHOICE (seed, expandedKey, both), so
+            // this file holds the expandedKey form. Composite private keys have no CHOICE: RFC
+            // 10073 defines one form (ML-DSA seed || traditional key), so it is plain _priv.der.
+            let is_ml_dsa = matches!(
+                args.sig,
+                SigAlgorithms::MlDsa44
+                    | SigAlgorithms::MlDsa65
+                    | SigAlgorithms::MlDsa87
+                    | SigAlgorithms::HashMlDsa44WithSha512
+                    | SigAlgorithms::HashMlDsa65WithSha512
+                    | SigAlgorithms::HashMlDsa87WithSha512
+            );
+            let suffix = if is_ml_dsa {
+                "expandedkey_priv"
+            } else {
+                "priv"
+            };
+            let mut ta_file =
+                File::create(output_folder.join(format!("{}_{suffix}.der", args.sig.filename())))?;
             let _ = ta_file.write_all(&der_oak);
 
             let private_key_bytes_seed = match args.sig {
