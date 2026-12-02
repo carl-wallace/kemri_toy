@@ -2,6 +2,8 @@
 
 use elliptic_curve::sec1::ToSec1Point;
 use log::error;
+#[allow(deprecated)]
+use ml_kem::ExpandedKeyEncoding;
 use ml_kem::TryKeyInit;
 use ml_kem::array::ArrayN;
 use ml_kem::{FromSeed, KeyExport};
@@ -325,7 +327,9 @@ pub fn generate_pki(
             assert_eq!(ss, ss2);
 
             (
-                Some(ee_secret_key.to_bytes().to_vec()),
+                // to_bytes() is the 64-byte seed in ml-kem 0.3; this slot is the expanded key
+                #[allow(deprecated)]
+                Some(ee_secret_key.to_expanded_bytes().to_vec()),
                 Some(ee_cert),
                 seed,
                 ct.as_slice().to_vec(),
@@ -348,7 +352,9 @@ pub fn generate_pki(
             assert_eq!(ss, ss2);
 
             (
-                Some(ee_secret_key.to_bytes().to_vec()),
+                // to_bytes() is the 64-byte seed in ml-kem 0.3; this slot is the expanded key
+                #[allow(deprecated)]
+                Some(ee_secret_key.to_expanded_bytes().to_vec()),
                 Some(ee_cert),
                 seed,
                 ct.as_slice().to_vec(),
@@ -371,7 +377,9 @@ pub fn generate_pki(
             assert_eq!(ss, ss2);
 
             (
-                Some(ee_secret_key.to_bytes().to_vec()),
+                // to_bytes() is the 64-byte seed in ml-kem 0.3; this slot is the expanded key
+                #[allow(deprecated)]
+                Some(ee_secret_key.to_expanded_bytes().to_vec()),
                 Some(ee_cert),
                 seed,
                 ct.as_slice().to_vec(),

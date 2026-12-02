@@ -45,10 +45,8 @@ ALGORITHMS=(
     slh-dsa-shake-256s
     slh-dsa-shake-256f
 
-    # Hash ML-DSA
-    hash-ml-dsa44-with-sha512
-    hash-ml-dsa65-with-sha512
-    hash-ml-dsa87-with-sha512
+    # No HashML-DSA: RFC 9881 section 8.3 says HashML-DSA public keys MUST NOT be in X.509
+    # certificates. (HashSLH-DSA is permitted by RFC 9909.)
 
     # Hash SLH-DSA SHA-2
     hash-slh-dsa-sha2-128s-with-sha256

@@ -138,7 +138,7 @@ where
                 comp_encap_rsa!(pk, 1184, ID_MLKEM768_RSA2048_SHA3_256, MlKem768)
             }
             KeyEncryptionInfoKem::MlKem768Rsa3072Sha3_256(pk) => {
-                comp_encap_rsa!(pk, 1184, ID_MLKEM768_RSA2048_SHA3_256, MlKem768)
+                comp_encap_rsa!(pk, 1184, ID_MLKEM768_RSA3072_SHA3_256, MlKem768)
             }
             KeyEncryptionInfoKem::MlKem768Rsa4096Sha3_256(pk) => {
                 comp_encap_rsa!(pk, 1184, ID_MLKEM768_RSA4096_SHA3_256, MlKem768)
